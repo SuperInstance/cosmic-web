@@ -1,0 +1,11 @@
+[package]
+name = "cosmic-web"
+version = "0.1.0"
+edition = "2021"
+description = "Fleet agents as large-scale cosmic structure — filaments, voids, clusters, and LSS statistics"
+license = "MIT"
+repository = "https://github.com/SuperInstance/cosmic-web"
+keywords = ["cosmic-web", "filament", "cluster", "cosmology", "fleet"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
