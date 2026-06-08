@@ -22,6 +22,7 @@ pub use large_scale::{LSSStats, LSSAnalyzer};
 use serde::{Deserialize, Serialize};
 
 /// A dependency edge between two repos.
+/// A weighted dependency edge between two repos.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DependencyEdge {
     pub from: String,
@@ -30,6 +31,9 @@ pub struct DependencyEdge {
 }
 
 /// The full dependency graph of the ecosystem.
+/// The full dependency graph of the ecosystem with optional spatial embedding.
+///
+/// Repos are nodes, dependencies are weighted edges. Supports spring-layout positioning.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DependencyGraph {
     pub repos: Vec<String>,
@@ -183,6 +187,7 @@ impl Default for DependencyGraph {
 }
 
 /// Distance function types for spatial computations.
+/// Distance function for spatial computations on repo positions.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum DistanceMetric {
     Euclidean,

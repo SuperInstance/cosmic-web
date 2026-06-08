@@ -8,6 +8,9 @@ use crate::DependencyGraph;
 use serde::{Deserialize, Serialize};
 
 /// A hub node: a critical repo with high centrality.
+/// A hub node: a critical repo with high centrality (single point of failure).
+///
+/// Like massive galaxy clusters at filament intersections.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HubNode {
     /// Repository name.
@@ -21,6 +24,7 @@ pub struct HubNode {
 }
 
 /// Detector for hub nodes via centrality measures.
+/// Hub node detector using betweenness and eigenvector centrality.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HubDetector {
     /// Minimum degree to be considered a hub.

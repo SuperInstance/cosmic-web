@@ -8,6 +8,9 @@ use crate::{DensityField, DensityEstimator, DependencyGraph};
 use serde::{Deserialize, Serialize};
 
 /// A void: a region of dependency-space with few or no repos.
+/// A void: an underdense region in the dependency ecosystem.
+///
+/// Analogous to cosmic voids — large empty spaces between filaments.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Void {
     /// Center of the void in density-space coordinates.
@@ -21,6 +24,7 @@ pub struct Void {
 }
 
 /// Detector for voids via watershed on density field.
+/// Grid-based void detector that identifies underdense cells in the density field.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoidDetector {
     /// Resolution of the density grid.

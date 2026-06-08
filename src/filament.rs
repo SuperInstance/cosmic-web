@@ -8,6 +8,8 @@ use crate::{DependencyGraph, DependencyEdge};
 use serde::{Deserialize, Serialize};
 
 /// A filament: a chain of repos connected by dependencies.
+///
+/// Like cosmic filaments connecting galaxy clusters. Long filaments = deep supply chains.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Filament {
     /// Repos in the filament chain, ordered by traversal.
@@ -19,6 +21,7 @@ pub struct Filament {
 }
 
 /// Detector for dependency filaments via MST.
+/// Filament detector via Minimum Spanning Tree of the dependency graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilamentDetector {
     /// Minimum filament length to report.

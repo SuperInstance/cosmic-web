@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 /// A 2D density field on a regular grid.
+///
+/// Overdense regions correspond to clusters, underdense to voids.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DensityField {
     /// Grid of density values [row][col].
@@ -96,6 +98,7 @@ impl DensityField {
 }
 
 /// Kernel density estimator.
+/// Kernel density estimator using Gaussian kernels on 2D positions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DensityEstimator {
     /// Grid resolution.

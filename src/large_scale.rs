@@ -8,6 +8,7 @@ use crate::{DependencyGraph, FilamentDetector, VoidDetector, ClusterDetector, di
 use serde::{Deserialize, Serialize};
 
 /// Large-scale structure statistics.
+/// Large-scale structure statistics: correlation length, power spectrum, counts of features.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LSSStats {
     /// Correlation length (scale at which ξ(r) = 1).
@@ -23,6 +24,7 @@ pub struct LSSStats {
 }
 
 /// Analyzer for large-scale structure statistics.
+/// Analyzer for cosmological large-scale structure statistics applied to dependency graphs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LSSAnalyzer {
     /// Number of bins for correlation function.

@@ -8,6 +8,9 @@ use crate::{DependencyGraph, distance, DistanceMetric};
 use serde::{Deserialize, Serialize};
 
 /// A cluster: a group of tightly-coupled repos.
+/// A cluster: a group of tightly-coupled repos detected via friends-of-friends.
+///
+/// Analogous to a galaxy cluster in the cosmic web.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Cluster {
     /// Repos in this cluster.
@@ -21,6 +24,7 @@ pub struct Cluster {
 }
 
 /// Detector for repo clusters via friends-of-friends algorithm.
+/// Friends-of-friends cluster detector with configurable linking weight threshold.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClusterDetector {
     /// Linking length for FoF algorithm (in edge weight space).
