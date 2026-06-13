@@ -1,103 +1,267 @@
+//! # Cluster — Repo Clusters
+//!
+//! Clusters are groups of tightly-coupled repos, like galaxy clusters in the cosmic web.
+//! Detected via the friends-of-friends (FoF) algorithm with a configurable linking length.
+//! The cluster mass function follows a similar scaling relation to the halo mass function.
+
+use crate::{DependencyGraph, distance, DistanceMetric};
 use serde::{Deserialize, Serialize};
 
-use crate::euclidean;
-
-/// A friends-of-friends cluster of agents.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A cluster: a group of tightly-coupled repos.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Cluster {
-    /// Indices of member agents.
-    pub members: Vec<usize>,
-    /// Geometric centroid.
-    pub center: Vec<f64>,
-    /// Richness: member count normalised by linking length.
-    pub richness: f64,
+    /// Repos in this cluster.
+    pub repos: Vec<String>,
+    /// "Mass" = total internal edge weight.
+    pub mass: f64,
+    /// Centroid position.
+    pub centroid: Vec<f64>,
+    /// Radius (max distance from centroid to member).
+    pub radius: f64,
 }
 
-/// Friends-of-friends cluster finder with configurable linking length.
-pub struct ClusterFinder {
-    /// Maximum distance for linking two agents into the same cluster.
-    pub linking_length: f64,
+/// Detector for repo clusters via friends-of-friends algorithm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClusterDetector {
+    /// Linking length for FoF algorithm (in edge weight space).
+    /// Repos with edge weight >= this are "friends".
+    pub linking_weight: f64,
 }
 
-impl ClusterFinder {
-    pub fn new(linking_length: f64) -> Self {
-        Self { linking_length }
+impl Default for ClusterDetector {
+    fn default() -> Self {
+        Self { linking_weight: 0.5 }
+    }
+}
+
+impl ClusterDetector {
+    pub fn new(linking_weight: f64) -> Self {
+        Self { linking_weight }
     }
 
-    /// Find clusters using the friends-of-friends algorithm.
-    pub fn find(&self, positions: &[Vec<f64>]) -> Vec<Cluster> {
-        let n = positions.len();
-        if n == 0 {
-            return vec![];
+    /// Detect clusters via friends-of-friends on the dependency graph.
+    pub fn detect(&self, graph: &DependencyGraph) -> Vec<Cluster> {
+        if graph.repos.is_empty() {
+            return Vec::new();
         }
-        let dim = positions[0].len();
 
-        // Union-Find
-        let mut parent: Vec<usize> = (0..n).collect();
-        let mut rank = vec![0usize; n];
+        let n = graph.repos.len();
+        let idx: std::collections::HashMap<&str, usize> = graph
+            .repos
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.as_str(), i))
+            .collect();
 
-        let find = |id: usize, parent: &mut Vec<usize>| -> usize {
-            let mut root = id;
-            while parent[root] != root {
-                root = parent[root];
+        // Build adjacency with only edges above linking weight
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut edge_weights: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
+        for e in &graph.edges {
+            if e.weight >= self.linking_weight {
+                if let (Some(&u), Some(&v)) = (idx.get(e.from.as_str()), idx.get(e.to.as_str())) {
+                    adj[u].push(v);
+                    adj[v].push(u);
+                    edge_weights.insert((u.min(v), u.max(v)), e.weight);
+                }
             }
-            // path compression
-            let mut x = id;
-            while parent[x] != root {
-                let next = parent[x];
-                parent[x] = root;
-                x = next;
-            }
-            root
-        };
+        }
 
-        // Link all pairs within linking_length
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if euclidean(&positions[i], &positions[j]) <= self.linking_length {
-                    let ri = find(i, &mut parent);
-                    let rj = find(j, &mut parent);
-                    if ri != rj {
-                        if rank[ri] < rank[rj] {
-                            parent[ri] = rj;
-                        } else if rank[ri] > rank[rj] {
-                            parent[rj] = ri;
-                        } else {
-                            parent[rj] = ri;
-                            rank[ri] += 1;
-                        }
+        // FoF: BFS to find connected components
+        let mut visited = vec![false; n];
+        let mut clusters = Vec::new();
+
+        for start in 0..n {
+            if visited[start] {
+                continue;
+            }
+            let mut component = Vec::new();
+            let mut queue = std::collections::VecDeque::new();
+            queue.push_back(start);
+            visited[start] = true;
+
+            while let Some(node) = queue.pop_front() {
+                component.push(node);
+                for &nb in &adj[node] {
+                    if !visited[nb] {
+                        visited[nb] = true;
+                        queue.push_back(nb);
                     }
                 }
             }
-        }
 
-        // Collect members by root
-        let mut groups: std::collections::HashMap<usize, Vec<usize>> =
-            std::collections::HashMap::new();
-        for i in 0..n {
-            let root = find(i, &mut parent);
-            groups.entry(root).or_default().push(i);
-        }
+            if component.len() < 2 {
+                continue; // Single nodes aren't clusters
+            }
 
-        let mut clusters = Vec::new();
-        for (_, members) in groups {
-            let count = members.len();
-            let mut center = vec![0.0; dim];
-            for &idx in &members {
-                for (d, v) in center.iter_mut().enumerate() {
-                    *v += positions[idx][d];
+            let repos: Vec<String> = component.iter().map(|&i| graph.repos[i].clone()).collect();
+            let mut mass: f64 = 0.0;
+            for &i in &component {
+                for &j in &adj[i] {
+                    let key = (i.min(j), i.max(j));
+                    if let Some(&w) = edge_weights.get(&key) {
+                        mass += w;
+                    }
                 }
             }
-            for v in center.iter_mut() {
-                *v /= count as f64;
-            }
-            let richness = count as f64 / self.linking_length;
+            mass /= 2.0; // each edge counted twice
+
+            // Compute centroid from positions if available
+            let centroid = match &graph.positions {
+                Some(pos) => {
+                    let dim = pos[0].len();
+                    (0..dim)
+                        .map(|d| {
+                            component.iter().map(|&i| pos[i][d]).sum::<f64>() / component.len() as f64
+                        })
+                        .collect()
+                }
+                None => vec![0.0; 2], // no positions
+            };
+
+            // Radius
+            let radius = match &graph.positions {
+                Some(pos) => component
+                    .iter()
+                    .map(|&i| distance(&pos[i], &centroid, DistanceMetric::Euclidean))
+                    .fold(0.0_f64, f64::max),
+                None => (component.len() as f64).sqrt() * 0.5,
+            };
+
             clusters.push(Cluster {
-                members,
-                center,
-                richness,
+                repos,
+                mass,
+                centroid,
+                radius,
             });
         }
+
+        // Sort by mass descending
+        clusters.sort_by(|a, b| b.mass.partial_cmp(&a.mass).unwrap_or(std::cmp::Ordering::Equal));
         clusters
+    }
+
+    /// Compute the cluster mass function: histogram of cluster masses.
+    /// Returns (bin_centers, counts) analogous to the halo mass function.
+    pub fn mass_function(clusters: &[Cluster], n_bins: usize) -> (Vec<f64>, Vec<usize>) {
+        if clusters.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let max_mass = clusters.iter().map(|c| c.mass).fold(0.0_f64, f64::max);
+        let min_mass = clusters.iter().map(|c| c.mass).fold(f64::MAX, f64::min);
+        if (max_mass - min_mass).abs() < 1e-12 {
+            return (vec![min_mass], vec![clusters.len()]);
+        }
+        let bin_width = (max_mass - min_mass) / n_bins as f64;
+        let mut counts = vec![0usize; n_bins];
+        let mut centers = Vec::new();
+        for i in 0..n_bins {
+            centers.push(min_mass + (i as f64 + 0.5) * bin_width);
+        }
+        for c in clusters {
+            let bin = ((c.mass - min_mass) / bin_width).floor() as usize;
+            let bin = bin.min(n_bins - 1);
+            counts[bin] += 1;
+        }
+        (centers, counts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DependencyGraph;
+
+    fn make_clustered_graph() -> DependencyGraph {
+        let mut g = DependencyGraph::new();
+        // Cluster 1
+        g.add_edge("a", "b", 0.9);
+        g.add_edge("b", "c", 0.8);
+        g.add_edge("c", "a", 0.7);
+        // Cluster 2
+        g.add_edge("d", "e", 0.9);
+        g.add_edge("e", "f", 0.8);
+        // Weak link between clusters
+        g.add_edge("c", "d", 0.1);
+        g
+    }
+
+    #[test]
+    fn test_detect_two_clusters() {
+        let g = make_clustered_graph();
+        let det = ClusterDetector::new(0.5);
+        let clusters = det.detect(&g);
+        assert_eq!(clusters.len(), 2);
+        assert!(clusters[0].repos.contains(&"a".to_string()) || clusters[0].repos.contains(&"d".to_string()));
+    }
+
+    #[test]
+    fn test_cluster_mass() {
+        let g = make_clustered_graph();
+        let det = ClusterDetector::new(0.5);
+        let clusters = det.detect(&g);
+        for c in &clusters {
+            assert!(c.mass > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_cluster_empty_graph() {
+        let g = DependencyGraph::new();
+        let det = ClusterDetector::default();
+        assert!(det.detect(&g).is_empty());
+    }
+
+    #[test]
+    fn test_single_edge_cluster() {
+        let mut g = DependencyGraph::new();
+        g.add_edge("a", "b", 1.0);
+        let det = ClusterDetector::new(0.5);
+        let clusters = det.detect(&g);
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].repos.len(), 2);
+    }
+
+    #[test]
+    fn test_no_cluster_below_threshold() {
+        let mut g = DependencyGraph::new();
+        g.add_edge("a", "b", 0.1);
+        let det = ClusterDetector::new(0.5);
+        let clusters = det.detect(&g);
+        assert!(clusters.is_empty());
+    }
+
+    #[test]
+    fn test_mass_function() {
+        let g = make_clustered_graph();
+        let det = ClusterDetector::new(0.5);
+        let clusters = det.detect(&g);
+        let (centers, counts) = ClusterDetector::mass_function(&clusters, 5);
+        assert_eq!(centers.len(), counts.len());
+        assert!(counts.iter().sum::<usize>() > 0);
+    }
+
+    #[test]
+    fn test_mass_function_empty() {
+        let (centers, _counts) = ClusterDetector::mass_function(&[], 5);
+        assert!(centers.is_empty());
+    }
+
+    #[test]
+    fn test_cluster_serde() {
+        let c = Cluster {
+            repos: vec!["a".into(), "b".into()],
+            mass: 1.5,
+            centroid: vec![0.5, 0.5],
+            radius: 0.3,
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        let c2: Cluster = serde_json::from_str(&json).unwrap();
+        assert_eq!(c, c2);
+    }
+
+    #[test]
+    fn test_detector_default() {
+        let det = ClusterDetector::default();
+        assert!((det.linking_weight - 0.5).abs() < 1e-9);
     }
 }

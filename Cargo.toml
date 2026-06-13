@@ -2,10 +2,14 @@
 name = "cosmic-web"
 version = "0.1.0"
 edition = "2021"
-description = "Fleet agents as large-scale cosmic structure — filaments, voids, clusters, and LSS statistics"
+description = "The cosmic web as fleet architecture: filaments, voids, clusters, and nodes mapped to cosmological large-scale structure"
 license = "MIT"
 repository = "https://github.com/SuperInstance/cosmic-web"
-keywords = ["cosmic-web", "filament", "cluster", "cosmology", "fleet"]
+keywords = ["cosmology", "dependency-graph", "fleet", "filament", "cluster"]
+categories = ["data-structures", "algorithms", "science"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

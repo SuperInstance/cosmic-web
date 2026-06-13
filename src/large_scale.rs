@@ -1,213 +1,337 @@
+//! # Large-Scale Structure Statistics
+//!
+//! Cosmological statistics applied to the dependency ecosystem:
+//! two-point correlation function, power spectrum, correlation length.
+//! Compare to actual cosmological scaling relations.
+
+use crate::{DependencyGraph, FilamentDetector, VoidDetector, ClusterDetector, distance, DistanceMetric};
 use serde::{Deserialize, Serialize};
 
-use crate::{CosmicError, DensityField, euclidean};
-
 /// Large-scale structure statistics.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LSSStatistics {
-    /// Two-point correlation function ξ(r): pairs of (r, xi).
-    pub xi_r: Vec<(f64, f64)>,
-    /// Power spectrum P(k): pairs of (k, power).
-    pub p_k: Vec<(f64, f64)>,
-    /// Fractal dimension estimated via box-counting.
-    pub fractal_dim: f64,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LSSStats {
+    /// Correlation length (scale at which ξ(r) = 1).
+    pub correlation_length: f64,
+    /// Power spectrum: amplitude at different spatial frequencies.
+    pub power_spectrum: Vec<f64>,
+    /// Number of clusters detected.
+    pub n_clusters: usize,
+    /// Number of voids detected.
+    pub n_voids: usize,
+    /// Number of filaments detected.
+    pub n_filaments: usize,
 }
 
-impl LSSStatistics {
-    /// Compute LSS statistics from agent positions.
-    pub fn from_positions(
-        positions: &[Vec<f64>],
-        n_bins: usize,
-        density_resolution: usize,
-        density_bandwidth: f64,
-    ) -> Result<Self, CosmicError> {
+/// Analyzer for large-scale structure statistics.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LSSAnalyzer {
+    /// Number of bins for correlation function.
+    pub n_bins: usize,
+    /// Resolution for density field in void detection.
+    pub resolution: usize,
+}
+
+impl Default for LSSAnalyzer {
+    fn default() -> Self {
+        Self { n_bins: 20, resolution: 30 }
+    }
+}
+
+impl LSSAnalyzer {
+    pub fn new(n_bins: usize) -> Self {
+        Self { n_bins, resolution: 30 }
+    }
+
+    /// Compute full LSS statistics for the dependency graph.
+    pub fn analyze(&self, graph: &DependencyGraph) -> LSSStats {
+        let filaments = FilamentDetector::default().detect(graph);
+        let clusters = ClusterDetector::default().detect(graph);
+        let voids = VoidDetector::new(self.resolution, 0.1).detect(graph);
+
+        let mut graph = graph.clone();
+        if graph.positions.is_none() {
+            graph.compute_positions(100);
+        }
+        let positions = graph.positions.unwrap_or_default();
+
+        let (correlation_length, power_spectrum) = if positions.len() >= 2 {
+            let cf = self.correlation_function(&positions);
+            let cl = self.estimate_correlation_length(&cf);
+            let ps = self.power_spectrum(&positions);
+            (cl, ps)
+        } else {
+            (0.0, Vec::new())
+        };
+
+        LSSStats {
+            correlation_length,
+            power_spectrum,
+            n_clusters: clusters.len(),
+            n_voids: voids.len(),
+            n_filaments: filaments.len(),
+        }
+    }
+
+    /// Compute two-point correlation function ξ(r).
+    /// Returns (bin_centers, xi_values).
+    pub fn correlation_function(&self, positions: &[Vec<f64>]) -> Vec<(f64, f64)> {
         let n = positions.len();
         if n < 2 {
-            return Err(CosmicError::InsufficientAgents(n));
-        }
-        if n_bins == 0 {
-            return Err(CosmicError::InvalidParameter("n_bins must be > 0".into()));
+            return Vec::new();
         }
 
-        let xi_r = compute_xi_r(positions, n_bins);
-        let density = DensityField::from_positions(positions, density_resolution, density_bandwidth)?;
-        let p_k = compute_power_spectrum(&density);
-        let fractal_dim = compute_fractal_dimension(positions);
-
-        Ok(Self {
-            xi_r,
-            p_k,
-            fractal_dim,
-        })
-    }
-}
-
-/// Two-point correlation function: ξ(r) = DD(r)/RR(r) - 1.
-fn compute_xi_r(positions: &[Vec<f64>], n_bins: usize) -> Vec<(f64, f64)> {
-    let n = positions.len();
-    // Compute all pairwise distances
-    let mut distances = Vec::new();
-    for i in 0..n {
-        for j in (i + 1)..n {
-            distances.push(euclidean(&positions[i], &positions[j]));
+        // Compute all pairwise distances
+        let mut distances = Vec::new();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                distances.push(distance(&positions[i], &positions[j], DistanceMetric::Euclidean));
+            }
         }
+
+        if distances.is_empty() {
+            return Vec::new();
+        }
+
+        let max_dist = distances.iter().cloned().fold(0.0_f64, f64::max);
+        let min_dist = distances.iter().cloned().fold(f64::MAX, f64::min);
+        let range = (max_dist - min_dist).max(1e-12);
+        let bin_width = range / self.n_bins as f64;
+
+        // Count pairs in each bin
+        let mut dd = vec![0usize; self.n_bins];
+        for &d in &distances {
+            let bin = ((d - min_dist) / bin_width).floor() as usize;
+            let bin = bin.min(self.n_bins - 1);
+            dd[bin] += 1;
+        }
+
+        // Expected for uniform random distribution
+        let _total_pairs = n * (n - 1) / 2;
+        let mut result = Vec::new();
+
+        // Estimate total area from positions
+        let x_min = positions.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let x_max = positions.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        let y_min = positions.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let y_max = positions.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        let area = (x_max - x_min) * (y_max - y_min).max(1e-12);
+        let density = n as f64 / area;
+
+        for i in 0..self.n_bins {
+            let r = min_dist + (i as f64 + 0.5) * bin_width;
+            let r_inner = min_dist + i as f64 * bin_width;
+            let r_outer = r_inner + bin_width;
+            // Expected pairs in annulus
+            let annulus_area = std::f64::consts::PI * (r_outer * r_outer - r_inner * r_inner);
+            let expected = density * n as f64 * annulus_area / 2.0;
+            let xi = if expected > 0.0 {
+                dd[i] as f64 / expected - 1.0
+            } else {
+                0.0
+            };
+            result.push((r, xi));
+        }
+
+        result
     }
 
-    if distances.is_empty() {
-        return vec![];
+    /// Estimate correlation length from ξ(r).
+    /// The correlation length is where ξ(r) drops to 1.
+    fn estimate_correlation_length(&self, cf: &[(f64, f64)]) -> f64 {
+        // Find where ξ crosses 1.0
+        for i in 1..cf.len() {
+            if cf[i - 1].1 >= 1.0 && cf[i].1 < 1.0 {
+                // Linear interpolation
+                let frac = (cf[i - 1].1 - 1.0) / (cf[i - 1].1 - cf[i].1);
+                return cf[i - 1].0 + frac * (cf[i].0 - cf[i - 1].0);
+            }
+        }
+        // If never crosses, use max distance where ξ > 0
+        for &(r, xi) in cf.iter().rev() {
+            if xi > 0.0 {
+                return r;
+            }
+        }
+        0.0
     }
 
-    let max_dist = distances.iter().copied().fold(0.0f64, f64::max);
-    let min_dist = distances.iter().copied().fold(f64::MAX, f64::min);
+    /// Compute a simple power spectrum (amplitude vs spatial frequency).
+    /// Uses the density field approach.
+    fn power_spectrum(&self, positions: &[Vec<f64>]) -> Vec<f64> {
+        if positions.len() < 2 {
+            return Vec::new();
+        }
 
-    if max_dist <= min_dist {
-        // All agents at same location or only one pair
-        let r = max_dist / 2.0;
-        return vec![(r, 0.0)];
-    }
+        let n = self.resolution;
+        let est = crate::DensityEstimator::new(n, 0.2);
+        let field = est.estimate(positions);
 
-    let dr = (max_dist - min_dist) / n_bins as f64;
-    let total_pairs = distances.len() as f64;
+        // Simple 1D power spectrum: for each frequency k, compute amplitude
+        let mut spectrum = Vec::new();
+        let n_freq = n / 2;
 
-    let mut dd = vec![0usize; n_bins];
-    for &d in &distances {
-        let bin = (((d - min_dist) / dr) as usize).min(n_bins - 1);
-        dd[bin] += 1;
-    }
+        for k in 1..=n_freq {
+            let _wavelength = 2.0 * n as f64 / k as f64;
+            let mut real_part = 0.0;
+            let mut imag_part = 0.0;
 
-    // Random distribution: uniform in [min_dist, max_dist]
-    let mut result = Vec::with_capacity(n_bins);
-    for (i, &dd_val) in dd.iter().enumerate() {
-        let r = min_dist + (i as f64 + 0.5) * dr;
-        let rr_expected = total_pairs / n_bins as f64;
-        let xi = if rr_expected > 0.0 {
-            dd_val as f64 / rr_expected - 1.0
-        } else {
-            0.0
-        };
-        result.push((r, xi));
-    }
-    result
-}
-
-/// Power spectrum via FFT of density field (radial averaging).
-fn compute_power_spectrum(density: &DensityField) -> Vec<(f64, f64)> {
-    let res = density.resolution;
-    let flat = density.flat();
-    let mean = flat.iter().sum::<f64>() / flat.len().max(1) as f64;
-
-    // Subtract mean (overdensity)
-    let re: Vec<f64> = flat.iter().map(|v| v - mean).collect();
-    let im = vec![0.0; re.len()];
-
-    // Simple DFT for the 2D field (O(N^2) but correct)
-    // For practical sizes this is fine; for large grids use a real FFT library.
-    let n = res * res;
-    let n_k = res / 2;
-    let mut power = vec![0.0f64; n_k];
-    let mut counts = vec![0usize; n_k];
-
-    // Compute power for each kx, ky
-    for ky in 0..res {
-        for kx in 0..res {
-            // wrap to centered frequencies
-            let kx_c = if kx > res / 2 { kx as isize - res as isize } else { kx as isize };
-            let ky_c = if ky > res / 2 { ky as isize - res as isize } else { ky as isize };
-            let k_mag = ((kx_c * kx_c + ky_c * ky_c) as f64).sqrt();
-            let bin = (k_mag as usize).min(n_k.saturating_sub(1));
-
-            // DFT at (kx, ky)
-            let mut sum_re = 0.0;
-            let mut sum_im = 0.0;
-            for y in 0..res {
-                for x in 0..res {
-                    let angle = 2.0 * std::f64::consts::PI
-                        * ((kx_c as f64 * x as f64) + (ky_c as f64 * y as f64))
-                        / res as f64;
-                    let idx = y * res + x;
-                    sum_re += re[idx] * angle.cos() + im[idx] * angle.sin();
-                    sum_im += -re[idx] * angle.sin() + im[idx] * angle.cos();
+            for i in 0..n {
+                let phase_i = 2.0 * std::f64::consts::PI * k as f64 * i as f64 / n as f64;
+                for j in 0..n {
+                    let phase_j = 2.0 * std::f64::consts::PI * k as f64 * j as f64 / n as f64;
+                    let phase = phase_i + phase_j;
+                    real_part += field.grid[i][j] * phase.cos();
+                    imag_part += field.grid[i][j] * phase.sin();
                 }
             }
-            let p = (sum_re * sum_re + sum_im * sum_im) / (n * n) as f64;
-            power[bin] += p;
-            counts[bin] += 1;
+
+            let power = (real_part * real_part + imag_part * imag_part) / (n * n) as f64;
+            spectrum.push(power);
         }
+
+        spectrum
     }
 
-    let mut result = Vec::new();
-    for (i, (&p, &c)) in power.iter().zip(counts.iter()).enumerate() {
-        if c > 0 && i > 0 {
-            let k = i as f64 * 2.0 * std::f64::consts::PI / density.extent;
-            result.push((k, p / c as f64));
+    /// Compare the ecosystem's scaling to the cosmological correlation function.
+    /// Real universe: ξ(r) ∝ (r/r₀)^(-γ) where γ ≈ 1.8, r₀ ≈ 5 h⁻¹ Mpc.
+    /// Returns (gamma, r0) fit.
+    pub fn fit_scaling_relation(&self, cf: &[(f64, f64)]) -> (f64, f64) {
+        if cf.len() < 3 {
+            return (0.0, 0.0);
         }
+
+        // Take log of positive values
+        let log_data: Vec<(f64, f64)> = cf
+            .iter()
+            .filter(|(_, xi)| *xi > 0.0)
+            .map(|(r, xi)| (r.ln(), xi.ln()))
+            .collect();
+
+        if log_data.len() < 2 {
+            return (0.0, 0.0);
+        }
+
+        // Linear regression on log-log
+        let n = log_data.len() as f64;
+        let sum_x: f64 = log_data.iter().map(|(x, _)| *x).sum();
+        let sum_y: f64 = log_data.iter().map(|(_, y)| *y).sum();
+        let sum_xy: f64 = log_data.iter().map(|(x, y)| x * y).sum();
+        let sum_x2: f64 = log_data.iter().map(|(x, _)| x * x).sum();
+
+        let denom = n * sum_x2 - sum_x * sum_x;
+        if denom.abs() < 1e-12 {
+            return (0.0, 0.0);
+        }
+
+        let slope = (n * sum_xy - sum_x * sum_y) / denom; // -gamma
+        let intercept = (sum_y - slope * sum_x) / n; // ln(A)
+
+        let gamma = -slope;
+        let r0 = intercept.exp(); // A = (r0)^gamma
+
+        (gamma, r0)
     }
-    result
 }
 
-/// Fractal dimension via box-counting.
-fn compute_fractal_dimension(positions: &[Vec<f64>]) -> f64 {
-    if positions.len() < 2 {
-        return 0.0;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DependencyGraph;
+
+    #[test]
+    fn test_analyze_empty() {
+        let g = DependencyGraph::new();
+        let analyzer = LSSAnalyzer::default();
+        let stats = analyzer.analyze(&g);
+        assert_eq!(stats.n_clusters, 0);
+        assert_eq!(stats.n_voids, 0);
+        assert_eq!(stats.n_filaments, 0);
     }
 
-    let dims = positions[0].len();
-    let mut min = vec![f64::MAX; dims];
-    let mut max = vec![f64::MIN; dims];
-    for p in positions {
-        for (d, v) in p.iter().enumerate() {
-            if d < dims {
-                min[d] = min[d].min(*v);
-                max[d] = max[d].max(*v);
+    #[test]
+    fn test_analyze_simple() {
+        let mut g = DependencyGraph::new();
+        g.add_edge("a", "b", 1.0);
+        g.add_edge("b", "c", 1.0);
+        g.add_edge("c", "d", 1.0);
+        let analyzer = LSSAnalyzer::default();
+        let stats = analyzer.analyze(&g);
+        assert!(stats.power_spectrum.len() > 0);
+    }
+
+    #[test]
+    fn test_correlation_function() {
+        let positions: Vec<Vec<f64>> = (0..10)
+            .map(|i| vec![i as f64 * 0.1, i as f64 * 0.1])
+            .collect();
+        let analyzer = LSSAnalyzer::new(10);
+        let cf = analyzer.correlation_function(&positions);
+        assert_eq!(cf.len(), 10);
+        // At small scales, ξ should be high (points clustered along line)
+    }
+
+    #[test]
+    fn test_correlation_function_too_few() {
+        let analyzer = LSSAnalyzer::default();
+        let cf = analyzer.correlation_function(&[vec![0.0, 0.0]]);
+        assert!(cf.is_empty());
+    }
+
+    #[test]
+    fn test_power_spectrum_values() {
+        let mut g = DependencyGraph::new();
+        for i in 0..15 {
+            if i > 0 {
+                g.add_edge(&format!("r{}", i - 1), &format!("r{}", i), 1.0);
             }
         }
-    }
-    let extent: f64 = min
-        .iter()
-        .zip(max.iter())
-        .map(|(a, b)| b - a)
-        .fold(0.0f64, f64::max)
-        .max(1e-10);
-
-    // Box-counting at multiple scales
-    let scales = [0.5, 0.25, 0.125, 0.0625];
-    let mut counts = Vec::new();
-
-    for &s in &scales {
-        let box_size = extent * s;
-        if box_size < 1e-12 {
-            continue;
-        }
-        let mut occupied = std::collections::HashSet::new();
-        for p in positions {
-            let mut key = Vec::with_capacity(dims);
-            for v in p.iter().take(dims.min(p.len())) {
-                key.push((*v / box_size).floor() as i64);
-            }
-            occupied.insert(key);
-        }
-        counts.push((s, occupied.len() as f64));
+        let analyzer = LSSAnalyzer::new(15);
+        let stats = analyzer.analyze(&g);
+        // Power spectrum should have entries
+        assert!(!stats.power_spectrum.is_empty());
     }
 
-    if counts.len() < 2 {
-        return 1.0;
+    #[test]
+    fn test_lss_stats_serde() {
+        let stats = LSSStats {
+            correlation_length: 2.5,
+            power_spectrum: vec![1.0, 0.5, 0.25],
+            n_clusters: 3,
+            n_voids: 2,
+            n_filaments: 5,
+        };
+        let json = serde_json::to_string(&stats).unwrap();
+        let s2: LSSStats = serde_json::from_str(&json).unwrap();
+        assert_eq!(stats, s2);
     }
 
-    // Linear regression: log(N) = -D * log(s) + const
-    let n_pts = counts.len() as f64;
-    let sx: f64 = counts.iter().map(|(s, _)| s.ln()).sum();
-    let sy: f64 = counts.iter().map(|(_, n)| n.ln()).sum();
-    let sxx: f64 = counts.iter().map(|(s, _)| s.ln().powi(2)).sum();
-    let sxy: f64 = counts
-        .iter()
-        .map(|(s, n)| s.ln() * n.ln())
-        .sum();
-
-    let denom = n_pts * sxx - sx * sx;
-    if denom.abs() < 1e-15 {
-        return 1.0;
+    #[test]
+    fn test_fit_scaling_relation() {
+        let analyzer = LSSAnalyzer::default();
+        // Generate fake power-law data: ξ(r) = (r/5.0)^(-1.8)
+        let cf: Vec<(f64, f64)> = (1..=20)
+            .map(|i| {
+                let r = i as f64;
+                let xi = (r / 5.0).powf(-1.8);
+                (r, xi)
+            })
+            .collect();
+        let (gamma, r0) = analyzer.fit_scaling_relation(&cf);
+        assert!((gamma - 1.8).abs() < 0.5);
+        assert!(r0 > 0.0);
     }
-    let slope = (n_pts * sxy - sx * sy) / denom;
-    // D = -slope (since N ~ (1/s)^D)
-    slope.abs().min(dims as f64 * 2.0)
+
+    #[test]
+    fn test_fit_scaling_empty() {
+        let analyzer = LSSAnalyzer::default();
+        let (gamma, r0) = analyzer.fit_scaling_relation(&[]);
+        assert_eq!(gamma, 0.0);
+        assert_eq!(r0, 0.0);
+    }
+
+    #[test]
+    fn test_analyzer_default() {
+        let a = LSSAnalyzer::default();
+        assert_eq!(a.n_bins, 20);
+    }
 }
